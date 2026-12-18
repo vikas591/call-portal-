@@ -29,6 +29,8 @@ Use a host that supports HTTPS and WebSockets. HTTPS is required for microphone 
 
 Microphone access requires `localhost` or HTTPS. Calls use WebRTC with Google's public STUN service. Some networks require a TURN relay; configure `VITE_TURN_URL`, `VITE_TURN_USERNAME`, and `VITE_TURN_CREDENTIAL` in the build environment. TURN credentials are available to browser clients, so use temporary credentials rather than long-lived secrets.
 
+The app requests browser echo cancellation, noise suppression, and automatic gain control for microphone capture. Browser and device support varies, so these settings cannot guarantee zero echo or network delay; headphones are recommended. If a call connects but audio does not flow both ways, check microphone permission on both devices and configure a TURN relay for networks that block direct peer connections.
+
 ## Identity note
 
 This starter follows the requested name-and-roll-number-only flow. A roll number is an identifier, **not proof of identity**: anyone who knows a registered roll number can log in as that person. Do not use this as secure authentication for a public or sensitive deployment. Add institution SSO or a verified one-time code before relying on caller identity.

@@ -224,6 +224,7 @@ function App() {
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const socketRef = useRef(null);
   const peerRef = useRef(null);
+  const callToneRef = useRef(null);
   const remoteAudioRef = useRef(null);
   const localAudioRef = useRef(null);
   const activeCallRef = useRef(null);
@@ -235,7 +236,65 @@ function App() {
     setProfile(nextProfile);
   }, []);
 
+  const stopCallingTone = useCallback(() => {
+    const tone = callToneRef.current;
+    if (!tone) return;
+    callToneRef.current = null;
+    window.clearInterval(tone.intervalId);
+    if (tone.context.state !== 'closed') {
+      tone.context.close().catch((error) => console.warn('Could not close the call tone audio context:', error));
+    }
+  }, []);
+
+  const startCallingTone = useCallback(() => {
+    stopCallingTone();
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextConstructor) return;
+
+    try {
+      const context = new AudioContextConstructor();
+      const tone = { context, intervalId: null };
+      callToneRef.current = tone;
+
+      const playRingBurst = () => {
+        const startAt = context.currentTime;
+        [440, 480].forEach((frequency) => {
+          const oscillator = context.createOscillator();
+          const gain = context.createGain();
+          oscillator.frequency.setValueAtTime(frequency, startAt);
+          gain.gain.setValueAtTime(0.0001, startAt);
+          gain.gain.linearRampToValueAtTime(0.025, startAt + 0.08);
+          gain.gain.setValueAtTime(0.025, startAt + 0.78);
+          gain.gain.linearRampToValueAtTime(0.0001, startAt + 1.05);
+          oscillator.connect(gain);
+          gain.connect(context.destination);
+          oscillator.onended = () => {
+            oscillator.disconnect();
+            gain.disconnect();
+          };
+          oscillator.start(startAt);
+          oscillator.stop(startAt + 1.06);
+        });
+      };
+
+      context.resume().then(() => {
+        if (callToneRef.current !== tone) return;
+        playRingBurst();
+        tone.intervalId = window.setInterval(playRingBurst, 4000);
+      }).catch((error) => {
+        console.warn('Could not start the outgoing call tone:', error);
+        if (callToneRef.current === tone) {
+          setCallError('Your browser blocked the call tone. The call can still continue.');
+          stopCallingTone();
+        }
+      });
+    } catch (error) {
+      console.warn('Could not create the outgoing call tone:', error);
+    }
+  }, [stopCallingTone]);
+
   const clearCallMedia = useCallback(() => {
+    stopCallingTone();
     const peer = peerRef.current;
     if (peer) {
       peer.ontrack = null;
@@ -253,7 +312,7 @@ function App() {
     setIncomingCall(null);
     setMuted(false);
     setSpeakerMuted(false);
-  }, []);
+  }, [stopCallingTone]);
 
   const getMediaAndConnection = useCallback(async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -282,14 +341,27 @@ function App() {
       peer.localStream = stream;
       stream.getAudioTracks().forEach((track) => peer.addTrack(track, stream));
       peer.ontrack = (event) => {
-        const remoteStream = event.streams[0];
-        if (remoteAudioRef.current) {
-          remoteAudioRef.current.srcObject = remoteStream;
-          remoteAudioRef.current.play().catch(() => {
+        const remoteStream = event.streams[0] || new MediaStream([event.track]);
+        const remoteAudio = remoteAudioRef.current;
+        if (!remoteAudio) {
+          setCallError('The call audio player is unavailable. Please reconnect.');
+          return;
+        }
+        remoteAudio.srcObject = remoteStream;
+        remoteAudio.volume = 1;
+        const playRemoteAudio = () => {
+          remoteAudio.play().catch(() => {
             setCallError('Audio playback was blocked. Allow sound for this site and reconnect.');
           });
-        }
+        };
+        event.track.onunmute = playRemoteAudio;
+        playRemoteAudio();
         setCallStatus('Connected · live audio');
+      };
+      peer.oniceconnectionstatechange = () => {
+        if (peer.iceConnectionState === 'failed') {
+          setCallError('The audio route could not be established. This network may require TURN relay settings.');
+        }
       };
       peer.onicecandidate = (event) => {
         if (event.candidate && activeCallRef.current?.callId) {
@@ -337,6 +409,7 @@ function App() {
       setCallError('');
     });
     socket.on('call:accepted', async ({ callId }) => {
+      stopCallingTone();
       try {
         setCallStatus('Connecting…');
         const peer = await getMediaAndConnection();
@@ -384,17 +457,21 @@ function App() {
       }
     });
     socket.on('call:ended', ({ reason }) => {
+      stopCallingTone();
       if (reason === 'rejected' && activeCallRef.current?.role === 'caller') setCallError('The call was declined.');
       clearCallMedia();
       if (reason === 'unavailable') setCallError('That person is no longer online.');
     });
-    socket.on('call:error', ({ error }) => setCallError(error));
+    socket.on('call:error', ({ error }) => {
+      stopCallingTone();
+      setCallError(error);
+    });
     return () => {
       socket.disconnect();
       socketRef.current = null;
       clearCallMedia();
     };
-  }, [profile, clearCallMedia, getMediaAndConnection, flushPendingIce]);
+  }, [profile, clearCallMedia, getMediaAndConnection, flushPendingIce, stopCallingTone]);
 
   async function findByRoll(event) {
     event.preventDefault();
@@ -418,6 +495,8 @@ function App() {
       return;
     }
     setLookupError('');
+    setCallError('');
+    startCallingTone();
     socketRef.current?.emit('call:request', { targetRollNumber: target.rollNumber });
   }
 
@@ -442,12 +521,14 @@ function App() {
   function hangUp() {
     const callId = activeCallRef.current?.callId || incomingCallRef.current?.callId;
     if (callId) socketRef.current?.emit('call:end', { callId });
+    stopCallingTone();
     clearCallMedia();
   }
 
   function declineCall() {
     const callId = incomingCallRef.current?.callId;
     if (callId) socketRef.current?.emit('call:reject', { callId });
+    stopCallingTone();
     clearCallMedia();
   }
 
