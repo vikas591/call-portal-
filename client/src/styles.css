@@ -98,6 +98,7 @@ a { color: inherit; text-decoration: none; }
 .hangup-button, .round-action { width: 54px; height: 54px; display: grid; place-items: center; border: 0; border-radius: 50%; color: white; }.hangup-button { background: #dc554f; }.hangup-button:hover { background: #f1665f; }.hangup-button svg { width: 25px; height: 25px; fill: currentColor; transform: rotate(135deg); }
 .call-actions { display: grid; grid-template-columns: 1fr 1fr; justify-items: center; gap: 9px 20px; width: 165px; margin: 29px auto 7px; }.round-action { width: 58px; height: 58px; }.round-action svg { width: 25px; height: 25px; fill: currentColor; }.decline-action { background: #db5a53; }.decline-action svg { transform: rotate(135deg); }.accept-action { background: #62bb82; }.accept-action svg { transform: rotate(-45deg); }.call-actions small { color: #a8a7b0; font-size: 9px; }
 .call-audio-tip { max-width: 285px; margin: 18px auto 0; color: #858591; font-size: 9px; line-height: 1.6; }
+.enable-audio-button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 42px; margin: 13px auto 0; padding: 0 15px; border: 1px solid rgba(240,130,88,.45); border-radius: 7px; background: rgba(240,130,88,.14); color: #ffb193; font-size: 11px; }.enable-audio-button:hover { background: rgba(240,130,88,.22); }.enable-audio-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
 .call-card audio { display: none; }
 .toast-error { position: fixed; z-index: 6; right: 24px; bottom: 24px; display: flex; align-items: center; gap: 16px; max-width: min(390px, calc(100vw - 32px)); padding: 13px 15px; border: 1px solid rgba(255,125,110,.3); border-radius: 7px; background: #302128; color: #ffc0b5; font-size: 11px; box-shadow: 0 12px 30px rgba(0,0,0,.3); }.toast-error button { border: 0; background: transparent; color: inherit; font-size: 18px; }
 
@@ -165,6 +166,7 @@ a { color: inherit; text-decoration: none; }
   .call-status-label { margin-top: 15px; font-size: 13px; font-variant-numeric: tabular-nums; }
   .audio-bars { height: 54px; margin: 22px 0 0; }
   .call-error { margin-top: 14px; font-size: 11px; }
+  .enable-audio-button { width: 100%; max-width: 290px; min-height: 46px; }
   .call-controls { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-top: auto; padding-top: 44px; }
   .control-button { width: 68px; height: 68px; justify-self: center; gap: 5px; border-color: rgba(255,255,255,.1); background: rgba(255,255,255,.07); font-size: 10px; }
   .control-button svg { width: 23px; height: 23px; }

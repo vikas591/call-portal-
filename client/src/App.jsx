@@ -137,7 +137,7 @@ function CallIcon({ name }) {
   );
 }
 
-function CallCard({ call, incoming, onAccept, onDecline, onHangup, callStatus, error, localAudioRef, remoteAudioRef, muted, speakerMuted, onToggleMute, onToggleSpeaker }) {
+function CallCard({ call, incoming, onAccept, onDecline, onHangup, onEnableAudio, audioPlaybackBlocked, callStatus, error, localAudioRef, remoteAudioRef, muted, speakerMuted, onToggleMute, onToggleSpeaker }) {
   const peer = incoming?.caller || call?.peer;
   const status = incoming ? 'Incoming call' : callStatus;
   const connected = status === 'Connected · live audio';
@@ -178,6 +178,11 @@ function CallCard({ call, incoming, onAccept, onDecline, onHangup, callStatus, e
         <p className="call-roll">ROLL NO. <strong>{peer.rollNumber}</strong></p>
         <div className="call-status-label">{incoming ? 'is calling you' : connected ? durationLabel : status || 'Connecting…'}</div>
         {error && <p className="call-error" role="alert">{error}</p>}
+        {!incoming && audioPlaybackBlocked && (
+          <button type="button" className="enable-audio-button" onClick={onEnableAudio}>
+            <CallIcon name="speaker" /> Tap to enable incoming audio
+          </button>
+        )}
         {!incoming && (
           <div className="audio-bars" aria-label={connected ? 'Audio call in progress' : 'Connecting audio call'}>
             {Array.from({ length: 19 }, (_, index) => <i key={index} style={{ '--bar-index': index }} />)}
@@ -220,6 +225,7 @@ function App() {
   const [incomingCall, setIncomingCall] = useState(null);
   const [callStatus, setCallStatus] = useState('');
   const [callError, setCallError] = useState('');
+  const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
   const [muted, setMuted] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const socketRef = useRef(null);
@@ -312,6 +318,7 @@ function App() {
     setIncomingCall(null);
     setMuted(false);
     setSpeakerMuted(false);
+    setAudioPlaybackBlocked(false);
   }, [stopCallingTone]);
 
   const getMediaAndConnection = useCallback(async () => {
@@ -339,7 +346,9 @@ function App() {
         ],
       });
       peer.localStream = stream;
-      stream.getAudioTracks().forEach((track) => peer.addTrack(track, stream));
+      stream.getAudioTracks().forEach((track) => {
+        peer.addTransceiver(track, { direction: 'sendrecv', streams: [stream] });
+      });
       peer.ontrack = (event) => {
         const remoteStream = event.streams[0] || new MediaStream([event.track]);
         const remoteAudio = remoteAudioRef.current;
@@ -350,7 +359,11 @@ function App() {
         remoteAudio.srcObject = remoteStream;
         remoteAudio.volume = 1;
         const playRemoteAudio = () => {
-          remoteAudio.play().catch(() => {
+          remoteAudio.play().then(() => {
+            setAudioPlaybackBlocked(false);
+            setCallError('');
+          }).catch(() => {
+            setAudioPlaybackBlocked(true);
             setCallError('Audio playback was blocked. Allow sound for this site and reconnect.');
           });
         };
@@ -374,7 +387,11 @@ function App() {
         }
       };
       peerRef.current = peer;
-      if (localAudioRef.current) localAudioRef.current.srcObject = stream;
+      if (localAudioRef.current) {
+        localAudioRef.current.muted = true;
+        localAudioRef.current.volume = 0;
+        localAudioRef.current.srcObject = stream;
+      }
       return peer;
     } catch (error) {
       stream.getTracks().forEach((track) => track.stop());
@@ -546,6 +563,25 @@ function App() {
     setSpeakerMuted(nextMuted);
   }
 
+  async function enableCallAudio() {
+    const remoteAudio = remoteAudioRef.current;
+    if (!remoteAudio?.srcObject) {
+      setCallError('The other person’s audio has not arrived yet. Wait a moment and try again.');
+      return;
+    }
+    remoteAudio.muted = false;
+    remoteAudio.volume = 1;
+    setSpeakerMuted(false);
+    try {
+      await remoteAudio.play();
+      setAudioPlaybackBlocked(false);
+      setCallError('');
+    } catch (error) {
+      setAudioPlaybackBlocked(true);
+      setCallError('Could not play incoming audio. Check this device’s volume and browser sound permission.');
+    }
+  }
+
   function logout() {
     socketRef.current?.disconnect();
     clearCallMedia();
@@ -652,6 +688,8 @@ function App() {
           onAccept={acceptCall}
           onDecline={declineCall}
           onHangup={hangUp}
+          onEnableAudio={enableCallAudio}
+          audioPlaybackBlocked={audioPlaybackBlocked}
           callStatus={callStatus}
           error={callError}
           localAudioRef={localAudioRef}
