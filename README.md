@@ -31,6 +31,8 @@ Microphone access requires `localhost` or HTTPS. Calls use WebRTC with Google's 
 
 The app requests browser echo cancellation, noise suppression, and automatic gain control for microphone capture. Browser and device support varies, so these settings cannot guarantee zero echo or network delay; headphones are recommended. If a call connects but audio does not flow both ways, check microphone permission on both devices and configure a TURN relay for networks that block direct peer connections.
 
+The Speaker control only changes the remote audio output device when the browser exposes `HTMLMediaElement.setSinkId()` and grants access to a labeled speaker/earpiece device. Browsers that support `MediaDevices.selectAudioOutput()` may prompt the user for that access. Otherwise, audio stays on the system default and the app reports that device switching is unavailable; browsers do not universally expose smartphone earpiece routing. Hiding or minimizing the page does not itself stop call tracks or close the connection, but background audio can still be restricted by the browser or operating system. Closing the tab ends its signaling connection and notifies the other participant.
+
 ## Identity note
 
 This starter follows the requested name-and-roll-number-only flow. A roll number is an identifier, **not proof of identity**: anyone who knows a registered roll number can log in as that person. Do not use this as secure authentication for a public or sensitive deployment. Add institution SSO or a verified one-time code before relying on caller identity.

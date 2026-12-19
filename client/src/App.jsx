@@ -137,7 +137,7 @@ function CallIcon({ name }) {
   );
 }
 
-function CallCard({ call, incoming, onAccept, onDecline, onHangup, onEnableAudio, audioPlaybackBlocked, callStatus, callStartedAt, error, localAudioRef, remoteAudioRef, muted, speakerMuted, onToggleMute, onToggleSpeaker }) {
+function CallCard({ call, incoming, onAccept, onDecline, onHangup, onEnableAudio, audioPlaybackBlocked, callStatus, callStartedAt, error, localAudioRef, remoteAudioRef, muted, speakerOn, onToggleMute, onToggleSpeaker }) {
   const peer = incoming?.caller || call?.peer;
   const status = incoming ? 'Incoming call' : callStatus;
   const connected = status === 'Connected · live audio';
@@ -153,7 +153,11 @@ function CallCard({ call, incoming, onAccept, onDecline, onHangup, onEnableAudio
     const updateDuration = () => setCallSeconds(Math.floor((performance.now() - startedAt) / 1000));
     updateDuration();
     const intervalId = window.setInterval(updateDuration, 1000);
-    return () => window.clearInterval(intervalId);
+    document.addEventListener('visibilitychange', updateDuration);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', updateDuration);
+    };
   }, [timerActive, callStartedAt]);
 
   if (!peer) return null;
@@ -201,8 +205,8 @@ function CallCard({ call, incoming, onAccept, onDecline, onHangup, onEnableAudio
               {muted ? <span className="muted-icon">⊘</span> : <CallIcon name="microphone" />}{muted ? 'Unmute' : 'Mute'}
             </button>
             <button type="button" className="hangup-button" onClick={onHangup} aria-label="End call"><CallIcon name="phone" /></button>
-            <button type="button" className={`control-button ${speakerMuted ? 'control-active' : ''}`} onClick={onToggleSpeaker} aria-label={speakerMuted ? 'Turn speaker on' : 'Mute speaker'}>
-              <CallIcon name="speaker" />{speakerMuted ? 'Speaker on' : 'Speaker'}
+            <button type="button" className={`control-button ${speakerOn ? 'control-active' : ''}`} onClick={onToggleSpeaker} aria-label={speakerOn ? 'Turn speaker off' : 'Turn speaker on'}>
+              <CallIcon name="speaker" />{speakerOn ? 'Speaker on' : 'Speaker'}
             </button>
           </div>
         )}
@@ -229,13 +233,15 @@ function App() {
   const [callError, setCallError] = useState('');
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(false);
   const socketRef = useRef(null);
   const peerRef = useRef(null);
   const callToneRef = useRef(null);
   const remoteAudioRef = useRef(null);
   const localAudioRef = useRef(null);
   const remoteStreamRef = useRef(null);
+  const permittedOutputIdsRef = useRef(new Set());
+  const speakerSwitchPendingRef = useRef(false);
   const activeCallRef = useRef(null);
   const incomingCallRef = useRef(null);
   const pendingIceRef = useRef([]);
@@ -314,7 +320,14 @@ function App() {
       peerRef.current = null;
     }
     if (localAudioRef.current) localAudioRef.current.srcObject = null;
-    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = null;
+      if (typeof remoteAudioRef.current.setSinkId === 'function') {
+        remoteAudioRef.current.setSinkId('default').catch((error) => {
+          console.warn('Could not restore the default audio output:', error);
+        });
+      }
+    }
     remoteStreamRef.current = null;
     pendingIceRef.current = [];
     acceptedCallRef.current = null;
@@ -325,7 +338,7 @@ function App() {
     setCallStatus('');
     setCallStartedAt(null);
     setMuted(false);
-    setSpeakerMuted(false);
+    setSpeakerOn(false);
     setAudioPlaybackBlocked(false);
   }, [stopCallingTone]);
 
@@ -607,10 +620,64 @@ function App() {
     setMuted(nextMuted);
   }
 
-  function toggleSpeaker() {
-    const nextMuted = !speakerMuted;
-    if (remoteAudioRef.current) remoteAudioRef.current.muted = nextMuted;
-    setSpeakerMuted(nextMuted);
+  async function toggleSpeaker() {
+    const remoteAudio = remoteAudioRef.current;
+    if (!remoteAudio || typeof remoteAudio.setSinkId !== 'function' || !navigator.mediaDevices?.enumerateDevices) {
+      setCallError('This browser cannot switch audio output devices; audio remains on the system default.');
+      return;
+    }
+    if (speakerSwitchPendingRef.current) return;
+    speakerSwitchPendingRef.current = true;
+
+    const nextSpeakerOn = !speakerOn;
+    try {
+      const outputs = (await navigator.mediaDevices.enumerateDevices())
+        .filter((device) => device.kind === 'audiooutput');
+      const speakerOutput = outputs.find((device) => /speaker|loudspeaker/i.test(device.label));
+      const privateOutput = outputs.find((device) => /earpiece|receiver|handset|headphones?|headset/i.test(device.label));
+      let targetOutput = nextSpeakerOn ? speakerOutput : privateOutput;
+      let selectedByPrompt = false;
+
+      if (nextSpeakerOn && !targetOutput && typeof navigator.mediaDevices.selectAudioOutput === 'function') {
+        targetOutput = await navigator.mediaDevices.selectAudioOutput();
+        if (!/speaker|loudspeaker/i.test(targetOutput.label)) {
+          setCallError('The selected output is not identified as a speaker; audio remains on the current output.');
+          return;
+        }
+        selectedByPrompt = true;
+      }
+
+      if (nextSpeakerOn && !targetOutput) {
+        setCallError('A separate speaker output is not exposed by this browser; audio remains on the system default.');
+        return;
+      }
+
+      let outputDeviceId = targetOutput?.deviceId || 'default';
+      if (selectedByPrompt) permittedOutputIdsRef.current.add(outputDeviceId);
+      if (outputDeviceId !== 'default'
+        && !permittedOutputIdsRef.current.has(outputDeviceId)
+        && typeof navigator.mediaDevices.selectAudioOutput === 'function') {
+        const selectedOutput = await navigator.mediaDevices.selectAudioOutput({ deviceId: outputDeviceId });
+        const expectedLabel = nextSpeakerOn ? /speaker|loudspeaker/i : /earpiece|receiver|handset|headphones?|headset/i;
+        if (!expectedLabel.test(selectedOutput.label)) {
+          setCallError('The selected output is not identified as the requested audio device.');
+          return;
+        }
+        permittedOutputIdsRef.current.add(outputDeviceId);
+        outputDeviceId = selectedOutput.deviceId;
+        permittedOutputIdsRef.current.add(outputDeviceId);
+      }
+
+      await remoteAudio.setSinkId(outputDeviceId);
+      setSpeakerOn(nextSpeakerOn);
+      setCallError(!nextSpeakerOn && !privateOutput
+        ? 'A private earpiece output is not exposed; audio is using the system default.'
+        : '');
+    } catch (error) {
+      setCallError(error.message || 'Could not change the audio output device.');
+    } finally {
+      speakerSwitchPendingRef.current = false;
+    }
   }
 
   async function enableCallAudio() {
@@ -621,7 +688,6 @@ function App() {
     }
     remoteAudio.muted = false;
     remoteAudio.volume = 1;
-    setSpeakerMuted(false);
     try {
       await remoteAudio.play();
       setAudioPlaybackBlocked(false);
@@ -746,7 +812,7 @@ function App() {
           localAudioRef={localAudioRef}
           remoteAudioRef={remoteAudioRef}
           muted={muted}
-          speakerMuted={speakerMuted}
+          speakerOn={speakerOn}
           onToggleMute={toggleMute}
           onToggleSpeaker={toggleSpeaker}
         />
