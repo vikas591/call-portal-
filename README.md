@@ -40,6 +40,7 @@ This starter follows the requested name-and-roll-number-only flow. A roll number
 - Supabase stores each name and roll number; the roll number is unique.
 - Express uses the publishable key; row-level security allows anonymous profile reads and inserts because this version identifies people only by roll number. This is not secure authentication: anyone can enumerate profiles or claim an unregistered roll number.
 - Live audio is peer-to-peer through WebRTC. The server relays signaling and online status, not call audio.
+- Unanswered incoming calls expire after 30 seconds and are reported as missed to both participants.
 - Signaling and active-call state are in memory. A single server instance is assumed; use a shared presence/signaling store before running multiple instances.
 
 # call-portal-

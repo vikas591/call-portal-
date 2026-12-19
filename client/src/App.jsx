@@ -137,23 +137,24 @@ function CallIcon({ name }) {
   );
 }
 
-function CallCard({ call, incoming, onAccept, onDecline, onHangup, onEnableAudio, audioPlaybackBlocked, callStatus, error, localAudioRef, remoteAudioRef, muted, speakerMuted, onToggleMute, onToggleSpeaker }) {
+function CallCard({ call, incoming, onAccept, onDecline, onHangup, onEnableAudio, audioPlaybackBlocked, callStatus, callStartedAt, error, localAudioRef, remoteAudioRef, muted, speakerMuted, onToggleMute, onToggleSpeaker }) {
   const peer = incoming?.caller || call?.peer;
   const status = incoming ? 'Incoming call' : callStatus;
   const connected = status === 'Connected · live audio';
+  const timerActive = connected || status === 'Reconnecting…';
   const [callSeconds, setCallSeconds] = useState(0);
 
   useEffect(() => {
-    if (!connected) {
+    if (!timerActive) {
       setCallSeconds(0);
       return undefined;
     }
-    const startedAt = Date.now();
-    const updateDuration = () => setCallSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    const startedAt = callStartedAt ?? performance.now();
+    const updateDuration = () => setCallSeconds(Math.floor((performance.now() - startedAt) / 1000));
     updateDuration();
     const intervalId = window.setInterval(updateDuration, 1000);
     return () => window.clearInterval(intervalId);
-  }, [connected]);
+  }, [timerActive, callStartedAt]);
 
   if (!peer) return null;
   const durationLabel = `${String(Math.floor(callSeconds / 60)).padStart(2, '0')}:${String(callSeconds % 60).padStart(2, '0')}`;
@@ -224,6 +225,7 @@ function App() {
   const [activeCall, setActiveCall] = useState(null);
   const [incomingCall, setIncomingCall] = useState(null);
   const [callStatus, setCallStatus] = useState('');
+  const [callStartedAt, setCallStartedAt] = useState(null);
   const [callError, setCallError] = useState('');
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -233,9 +235,11 @@ function App() {
   const callToneRef = useRef(null);
   const remoteAudioRef = useRef(null);
   const localAudioRef = useRef(null);
+  const remoteStreamRef = useRef(null);
   const activeCallRef = useRef(null);
   const incomingCallRef = useRef(null);
   const pendingIceRef = useRef([]);
+  const acceptedCallRef = useRef(null);
 
   const updateProfile = useCallback((nextProfile) => {
     localStorage.setItem(SESSION_KEY, JSON.stringify(nextProfile));
@@ -311,11 +315,15 @@ function App() {
     }
     if (localAudioRef.current) localAudioRef.current.srcObject = null;
     if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+    remoteStreamRef.current = null;
     pendingIceRef.current = [];
+    acceptedCallRef.current = null;
     activeCallRef.current = null;
     incomingCallRef.current = null;
     setActiveCall(null);
     setIncomingCall(null);
+    setCallStatus('');
+    setCallStartedAt(null);
     setMuted(false);
     setSpeakerMuted(false);
     setAudioPlaybackBlocked(false);
@@ -347,14 +355,20 @@ function App() {
       });
       peer.localStream = stream;
       stream.getAudioTracks().forEach((track) => {
-        peer.addTransceiver(track, { direction: 'sendrecv', streams: [stream] });
+        track.enabled = true;
+        peer.addTrack(track, stream);
       });
+      remoteStreamRef.current = new MediaStream();
       peer.ontrack = (event) => {
-        const remoteStream = event.streams[0] || new MediaStream([event.track]);
         const remoteAudio = remoteAudioRef.current;
         if (!remoteAudio) {
           setCallError('The call audio player is unavailable. Please reconnect.');
           return;
+        }
+        const remoteStream = remoteStreamRef.current;
+        if (!remoteStream) return;
+        if (!remoteStream.getTracks().some((track) => track.id === event.track.id)) {
+          remoteStream.addTrack(event.track);
         }
         remoteAudio.srcObject = remoteStream;
         remoteAudio.volume = 1;
@@ -373,7 +387,11 @@ function App() {
       };
       peer.oniceconnectionstatechange = () => {
         if (peer.iceConnectionState === 'failed') {
+          setCallStatus('Call failed');
           setCallError('The audio route could not be established. This network may require TURN relay settings.');
+          if (activeCallRef.current?.callId) {
+            socketRef.current?.emit('call:end', { callId: activeCallRef.current.callId });
+          }
         }
       };
       peer.onicecandidate = (event) => {
@@ -382,8 +400,19 @@ function App() {
         }
       };
       peer.onconnectionstatechange = () => {
+        if (peer.connectionState === 'connected') {
+          setCallStatus('Connected · live audio');
+          setCallError('');
+        }
+        if (peer.connectionState === 'disconnected') {
+          setCallStatus('Reconnecting…');
+        }
         if (peer.connectionState === 'failed') {
+          setCallStatus('Call failed');
           setCallError('Connection failed. Check your network and try again.');
+          if (activeCallRef.current?.callId) {
+            socketRef.current?.emit('call:end', { callId: activeCallRef.current.callId });
+          }
         }
       };
       peerRef.current = peer;
@@ -426,9 +455,16 @@ function App() {
       setCallError('');
     });
     socket.on('call:accepted', async ({ callId }) => {
+      if (activeCallRef.current?.callId !== callId) return;
+      if (acceptedCallRef.current === callId) return;
+      acceptedCallRef.current = callId;
+      setCallStartedAt(performance.now());
+      setCallStatus('Connected · live audio');
+      setCallError('');
+      if (activeCallRef.current.role !== 'caller') return;
       stopCallingTone();
       try {
-        setCallStatus('Connecting…');
+        if (peerRef.current) return;
         const peer = await getMediaAndConnection();
         const offer = await peer.createOffer();
         await peer.setLocalDescription(offer);
@@ -439,29 +475,36 @@ function App() {
       }
     });
     socket.on('call:offer', async ({ callId, offer }) => {
+      if (activeCallRef.current?.callId !== callId || activeCallRef.current.role !== 'callee') return;
       try {
         const peer = peerRef.current || await getMediaAndConnection();
+        if (peer.remoteDescription?.type === 'offer') return;
         await peer.setRemoteDescription(offer);
         await flushPendingIce(peer);
         const answer = await peer.createAnswer();
         await peer.setLocalDescription(answer);
         socket.emit('call:answer', { callId, answer });
       } catch (error) {
+        setCallStatus('Call failed');
         setCallError(error.message || 'Could not connect the audio call.');
         socket.emit('call:end', { callId });
       }
     });
-    socket.on('call:answer', async ({ answer }) => {
+    socket.on('call:answer', async ({ callId, answer }) => {
+      if (activeCallRef.current?.callId !== callId || activeCallRef.current.role !== 'caller') return;
       try {
         const peer = peerRef.current;
         if (!peer) throw new Error('Audio connection is not ready.');
         await peer.setRemoteDescription(answer);
         await flushPendingIce(peer);
       } catch (error) {
+        setCallStatus('Call failed');
         setCallError(error.message || 'Could not establish the audio connection.');
+        socket.emit('call:end', { callId });
       }
     });
-    socket.on('call:ice', async ({ candidate }) => {
+    socket.on('call:ice', async ({ callId, candidate }) => {
+      if (activeCallRef.current?.callId !== callId) return;
       const peer = peerRef.current;
       if (!peer || !peer.remoteDescription) {
         pendingIceRef.current.push(candidate);
@@ -475,9 +518,15 @@ function App() {
     });
     socket.on('call:ended', ({ reason }) => {
       stopCallingTone();
-      if (reason === 'rejected' && activeCallRef.current?.role === 'caller') setCallError('The call was declined.');
+      const endMessages = {
+        ended: 'Call ended.',
+        rejected: 'The call was declined.',
+        missed: 'The call was missed.',
+        connection_lost: 'The other person disconnected.',
+        failed: 'The call could not be connected.',
+      };
+      setCallError(endMessages[reason] || 'The call ended.');
       clearCallMedia();
-      if (reason === 'unavailable') setCallError('That person is no longer online.');
     });
     socket.on('call:error', ({ error }) => {
       stopCallingTone();
@@ -526,6 +575,7 @@ function App() {
     setIncomingCall(null);
     incomingCallRef.current = null;
     setCallStatus('Connecting…');
+    setCallStartedAt(null);
     try {
       await getMediaAndConnection();
       socketRef.current?.emit('call:accept', { callId: call.callId });
@@ -691,6 +741,7 @@ function App() {
           onEnableAudio={enableCallAudio}
           audioPlaybackBlocked={audioPlaybackBlocked}
           callStatus={callStatus}
+          callStartedAt={callStartedAt}
           error={callError}
           localAudioRef={localAudioRef}
           remoteAudioRef={remoteAudioRef}

@@ -113,6 +113,7 @@ function broadcastPresence() {
 function finishCall(callId, reason, notifySocketId) {
   const call = calls.get(callId);
   if (!call) return;
+  if (call.timeoutId) clearTimeout(call.timeoutId);
   const otherSocketId = call.callerSocketId === notifySocketId ? call.calleeSocketId : call.callerSocketId;
   const notifyingSocket = io.sockets.sockets.get(notifySocketId);
   const otherSocket = io.sockets.sockets.get(otherSocketId);
@@ -162,18 +163,24 @@ io.on('connection', (socket) => {
       return;
     }
     const callId = crypto.randomUUID();
-    const call = { callId, callerSocketId: socket.id, calleeSocketId: target.socketId };
+    const call = { callId, callerSocketId: socket.id, calleeSocketId: target.socketId, accepted: false, timeoutId: null };
     calls.set(callId, call);
     activeCallsBySocket.set(socket.id, callId);
     activeCallsBySocket.set(target.socketId, callId);
+    call.timeoutId = setTimeout(() => finishCall(callId, 'missed', call.calleeSocketId), 30_000);
     socket.emit('call:outgoing', { callId, callee: { name: target.name, rollNumber: target.rollNumber } });
     io.to(target.socketId).emit('call:incoming', { callId, caller: profile });
   });
 
   socket.on('call:accept', ({ callId } = {}) => {
     const call = calls.get(callId);
-    if (!call || call.calleeSocketId !== socket.id) return;
-    io.to(call.callerSocketId).emit('call:accepted', { callId });
+    if (!call || call.calleeSocketId !== socket.id || call.accepted) return;
+    call.accepted = true;
+    clearTimeout(call.timeoutId);
+    call.timeoutId = null;
+    const accepted = { callId };
+    io.to(call.callerSocketId).emit('call:accepted', accepted);
+    io.to(call.calleeSocketId).emit('call:accepted', accepted);
   });
 
   socket.on('call:offer', ({ callId, offer } = {}) => {
